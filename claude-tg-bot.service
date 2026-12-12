@@ -1,0 +1,17 @@
+[Unit]
+Description=Claude Code Telegram bot
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=azizbek
+WorkingDirectory=/home/azizbek/personal/claude-tg-bot
+ExecStart=/home/azizbek/personal/claude-tg-bot/claude-tg-bot
+Environment=HOME=/home/azizbek
+Environment=PATH=/home/azizbek/.local/bin:/home/azizbek/.local/go/bin:/home/azizbek/go/bin:/usr/local/bin:/usr/bin:/bin
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
