@@ -1,0 +1,17 @@
+[Unit]
+Description=Claude Code Telegram bot
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=@USER@
+WorkingDirectory=@DIR@
+ExecStart=@DIR@/claude-tg-bot
+Environment=HOME=@HOME@
+Environment=PATH=@PATH@
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

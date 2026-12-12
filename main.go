@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -151,6 +152,35 @@ func handle(ctx context.Context, b *bot.Bot, u *models.Update) {
 		mu.Unlock()
 		out, _ := runIn(d, "git", "diff", "--stat")
 		send(ctx, b, chat, "git diff --stat:\n"+orNone(out))
+	case "/pc":
+		mu.Lock()
+		u := *user(uid)
+		mu.Unlock()
+		if u.SessionID == "" {
+			send(ctx, b, chat, "Hali sessiya yo'q. Avval prompt yubor.")
+			return
+		}
+		cmd := fmt.Sprintf("cd %s && claude --resume %s", shellQuote(u.ProjectDir), u.SessionID)
+		sendHTML(ctx, b, chat, "Kompyuterda shu sessiyani davom ettirish:\n<pre>"+escapeHTML(cmd)+"</pre>"+
+			"\nBot sessiyalari <code>/resume</code> ro'yxatida chiqmaydi, ID bilan ochiladi.\n"+
+			"Ikkala tomondan bir vaqtda yozma.")
+	case "/attach":
+		if !reUUID.MatchString(arg) {
+			send(ctx, b, chat, "Foydalanish: /attach <session-id>\nID'ni kompyuterda Claude ichida /status bilan ko'rasan.")
+			return
+		}
+		mu.Lock()
+		if running && runner == uid {
+			mu.Unlock()
+			send(ctx, b, chat, "Vazifa ishlayapti, avval tugashini kut yoki /stop.")
+			return
+		}
+		u := user(uid)
+		u.SessionID = strings.ToLower(arg)
+		saveState()
+		d := u.ProjectDir
+		mu.Unlock()
+		send(ctx, b, chat, "🔗 Ulandi: "+arg+"\nLoyiha: "+d+"\n(Sessiya shu loyihaniki bo'lishi kerak, bo'lmasa /cd qil.)")
 	default:
 		if strings.HasPrefix(text, "/") {
 			send(ctx, b, chat, "Noma'lum buyruq. /help")
@@ -168,7 +198,9 @@ const helpText = `Prompt yoz — Claude loyihada bajaradi.
 /pwd — joriy loyiha
 /ls — loyihalar ro'yxati
 /cd <nom|yo'l> — loyihani almashtirish
-/diff — git diff --stat`
+/diff — git diff --stat
+/pc — shu sessiyani kompyuterda ochish buyrug'i
+/attach <id> — kompyuterdagi sessiyaga ulanish`
 
 func ask(ctx context.Context, b *bot.Bot, uid, chat int64, prompt string) {
 	mu.Lock()
@@ -206,6 +238,7 @@ func ask(ctx context.Context, b *bot.Bot, uid, chat int64, prompt string) {
 	}()
 
 	args := []string{"-p", "--output-format", "json", "--permission-mode", cfg.PermMode}
+	args = append(args, "--append-system-prompt", telegramHint)
 	if cfg.AllowedTools != "" {
 		args = append(args, "--allowedTools", cfg.AllowedTools)
 	}
@@ -259,8 +292,23 @@ func ask(ctx context.Context, b *bot.Bot, uid, chat int64, prompt string) {
 	if r.IsError {
 		head = "⚠️"
 	}
-	footer := fmt.Sprintf("\n\n— %s · %d turn · $%.3f", took, r.NumTurns, r.CostUSD)
-	sendLong(ctx, b, chat, head+" "+strings.TrimSpace(r.Result)+footer)
+	footer := fmt.Sprintf("— %s · %d turn · $%.3f", took, r.NumTurns, r.CostUSD)
+	sendLong(ctx, b, chat, head+" "+strings.TrimSpace(r.Result), footer)
+}
+
+// telegramHint steers Claude's answers toward what Telegram can render.
+const telegramHint = "Your final answer is shown in a Telegram chat on a phone. " +
+	"Keep it short. Use only simple Markdown: **bold**, *italic*, `inline code`, " +
+	"fenced code blocks, and '-' bullet lists. Never use tables or nested lists. " +
+	"Reply in the language the user writes in."
+
+var reUUID = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
+
+func shellQuote(s string) string {
+	if regexp.MustCompile(`^[A-Za-z0-9_./~-]+$`).MatchString(s) {
+		return s
+	}
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
 // ---------- telegram helpers ----------
@@ -271,23 +319,44 @@ func send(ctx context.Context, b *bot.Bot, chat int64, text string) {
 	}
 }
 
-// Telegram caps a message at 4096 chars; long answers go as a file.
-func sendLong(ctx context.Context, b *bot.Bot, chat int64, text string) {
-	r := []rune(text)
-	if len(r) <= 4000 {
-		send(ctx, b, chat, text)
-		return
+func sendHTML(ctx context.Context, b *bot.Bot, chat int64, html string) {
+	if _, err := b.SendMessage(ctx, &bot.SendMessageParams{ChatID: chat, Text: html, ParseMode: models.ParseModeHTML}); err != nil {
+		log.Printf("send html: %v", err)
 	}
-	if len(r) <= 12000 {
-		for i := 0; i < len(r); i += 4000 {
-			send(ctx, b, chat, string(r[i:min(i+4000, len(r))]))
+}
+
+// sendMD sends Markdown as Telegram HTML; if Telegram rejects the HTML,
+// it resends the same piece as plain text so the answer is never lost.
+func sendMD(ctx context.Context, b *bot.Bot, chat int64, md string) {
+	_, err := b.SendMessage(ctx, &bot.SendMessageParams{
+		ChatID:             chat,
+		Text:               mdToHTML(md),
+		ParseMode:          models.ParseModeHTML,
+		LinkPreviewOptions: &models.LinkPreviewOptions{IsDisabled: bot.True()},
+	})
+	if err != nil {
+		log.Printf("send html (falling back to plain): %v", err)
+		send(ctx, b, chat, md)
+	}
+}
+
+// Telegram caps a message at 4096 chars. Answers are split on line
+// boundaries (HTML tags add length, so pieces stay well under the cap);
+// very long answers go as a .md file.
+func sendLong(ctx context.Context, b *bot.Bot, chat int64, md, footer string) {
+	footerMD := "\n\n*" + footer + "*"
+	if n := len([]rune(md)); n <= 12000 {
+		chunks := splitMarkdown(md, 3500)
+		chunks[len(chunks)-1] += footerMD
+		for _, c := range chunks {
+			sendMD(ctx, b, chat, c)
 		}
 		return
 	}
 	_, err := b.SendDocument(ctx, &bot.SendDocumentParams{
 		ChatID:   chat,
-		Document: &models.InputFileUpload{Filename: "javob.md", Data: strings.NewReader(text)},
-		Caption:  string(r[:500]) + "…",
+		Document: &models.InputFileUpload{Filename: "javob.md", Data: strings.NewReader(md)},
+		Caption:  "Javob uzun, fayl qilib yubordim.\n" + footer,
 	})
 	if err != nil {
 		log.Printf("sendDocument: %v", err)
