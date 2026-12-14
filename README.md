@@ -17,7 +17,8 @@ Bot Go'da yozilgan, bitta binary fayldan iborat va ~10 MB RAM ishlatadi.
 - Uzun javoblar bir necha xabarga bo'linadi, juda uzunlari `.md` fayl bo'lib keladi.
 - Har bir javob oxirida sarflangan vaqt, turnlar soni va narx ko'rsatiladi.
 - Vaqt chegarasi bor (standart 30 daqiqa). `/stop` vazifani darhol to'xtatadi.
-- Claude ishlatishi mumkin bo'lgan buyruqlar `.env` faylida aniq ro'yxat bilan cheklanadi.
+- `ALLOWED_TOOLS` dagi buyruqlar so'ramasdan bajariladi. Qolganlari uchun bot Telegram'da **✅ Ruxsat / ❌ Rad** tugmalari bilan so'raydi.
+- Claude variantli savol bersa (`AskUserQuestion`), variantlar tugma bo'lib keladi. O'z javobingizni matn qilib yozsangiz ham bo'ladi.
 - Kompyuterdagi Claude Code'ga "natijani telegramga yubor" desangiz, natija botga keladi va suhbatni botdan davom ettirasiz (`telegram_notify` MCP tool).
 
 ---
@@ -276,7 +277,13 @@ Barcha sozlamalar `.env` faylida. Bot `.env` ni avval binary yonidan, keyin jori
 
 ### Ruxsatlar (`ALLOWED_TOOLS` / `BLOCKED_TOOLS`)
 
-Bot ishlaganda ruxsat so'rovini tasdiqlaydigan odam yo'q. Shuning uchun ro'yxatda **yo'q** har qanday tool rad etiladi va Claude buni javobida aytadi.
+- `ALLOWED_TOOLS` dagi toollar so'ramasdan ishlaydi.
+- `BLOCKED_TOOLS` dagi toollar so'ramasdan rad etiladi.
+- Qolgan har qanday tool uchun bot Telegram'da so'raydi: buyruq yoki fayl yo'li, **✅ Ruxsat** va **❌ Rad** tugmalari bilan. Tugma o'rniga matn yozsangiz, so'rov rad etiladi va matningiz Claude'ga izoh bo'lib boradi (masalan: "yo'q, avval testlarni yur").
+- Claude variantli savol bersa, har bir variant tugma bo'lib keladi. Bir nechta tanlash mumkin bo'lsa, tanlab «Tayyor» ni bosasiz. Ro'yxatda yo'q javob uchun matn yozing.
+- Javob kutilayotganda `/stop` yoki vaqt tugashi so'rovni yopadi.
+
+Bu `claude -p --permission-prompt-tool` orqali ishlaydi: har bir vazifada bot o'z binary'sini `tgbot` MCP server qilib ulaydi va Claude Code ruxsat so'rovlarini unga beradi.
 
 Misol (`.env.example` dagi standart qiymat):
 
@@ -357,6 +364,7 @@ Windows'da Task Scheduler vazifasini ham o'chiring, BotFather'da esa `/deletebot
 | Fayl | Vazifasi |
 |---|---|
 | `main.go` | bot: Telegram buyruqlari va `claude -p` ishga tushirish |
+| `perm.go` | ruxsat so'rovlari va Claude savollarini Telegram tugmalari orqali so'rash |
 | `notify.go` | `telegram_notify` MCP server va kompyuterdan botga sessiya uzatish |
 | `.env.example` | sozlamalar namunasi |
 | `.env` | haqiqiy sozlamalar (git'ga kirmaydi) |

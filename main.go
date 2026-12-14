@@ -98,6 +98,12 @@ func main() {
 }
 
 func handle(ctx context.Context, b *bot.Bot, u *models.Update) {
+	if cq := u.CallbackQuery; cq != nil {
+		if cfg.AllowedUsers[cq.From.ID] {
+			handleCallback(ctx, b, cq)
+		}
+		return
+	}
 	m := u.Message
 	if m == nil || m.From == nil || !cfg.AllowedUsers[m.From.ID] || m.Text == "" {
 		return
@@ -194,6 +200,10 @@ func handle(ctx context.Context, b *bot.Bot, u *models.Update) {
 			send(ctx, b, chat, "Noma'lum buyruq. /help")
 			return
 		}
+		if p := pendingFor(chat); p != nil {
+			answerPrompt(ctx, b, p, "", text)
+			return
+		}
 		go ask(ctx, b, uid, chat, text)
 	}
 }
@@ -229,8 +239,10 @@ func ask(ctx context.Context, b *bot.Bot, uid, chat int64, prompt string) {
 		return
 	}
 	running, runner = true, uid
-	jobCtx, c := context.WithTimeout(ctx, cfg.Timeout)
+	jctx, c := context.WithTimeout(ctx, cfg.Timeout)
 	cancel = c
+	token := newToken(16)
+	jobToken, jobChat, jobCtx = token, chat, jctx
 	u := user(uid)
 	dir, sid := u.ProjectDir, u.SessionID
 	mu.Unlock()
@@ -239,6 +251,7 @@ func ask(ctx context.Context, b *bot.Bot, uid, chat int64, prompt string) {
 		c()
 		mu.Lock()
 		running, runner, cancel = false, 0, nil
+		jobToken, jobChat, jobCtx = "", 0, nil
 		mu.Unlock()
 	}()
 
@@ -249,7 +262,7 @@ func ask(ctx context.Context, b *bot.Bot, uid, chat int64, prompt string) {
 		for {
 			b.SendChatAction(ctx, &bot.SendChatActionParams{ChatID: chat, Action: models.ChatActionTyping})
 			select {
-			case <-jobCtx.Done():
+			case <-jctx.Done():
 				return
 			case <-t.C:
 			}
@@ -264,11 +277,15 @@ func ask(ctx context.Context, b *bot.Bot, uid, chat int64, prompt string) {
 	if cfg.BlockedTools != "" {
 		args = append(args, "--disallowedTools", cfg.BlockedTools)
 	}
+	if exe, err := os.Executable(); err == nil {
+		args = append(args, "--mcp-config", mcpConfig(exe, token),
+			"--permission-prompt-tool", "mcp__tgbot__permission_prompt")
+	}
 	if sid != "" {
 		args = append(args, "--resume", sid)
 	}
 
-	cmd := exec.CommandContext(jobCtx, cfg.ClaudeBin, args...)
+	cmd := exec.CommandContext(jctx, cfg.ClaudeBin, args...)
 	cmd.Dir = dir
 	cmd.Stdin = strings.NewReader(prompt) // prompt via stdin: never parsed as a flag
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
@@ -280,11 +297,11 @@ func ask(ctx context.Context, b *bot.Bot, uid, chat int64, prompt string) {
 	err := cmd.Run()
 	took := time.Since(start).Round(time.Second)
 
-	if jobCtx.Err() == context.DeadlineExceeded {
+	if jctx.Err() == context.DeadlineExceeded {
 		send(ctx, b, chat, fmt.Sprintf("⌛ Vaqt tugadi (%s).", cfg.Timeout))
 		return
 	}
-	if jobCtx.Err() == context.Canceled {
+	if jctx.Err() == context.Canceled {
 		return // /stop already replied
 	}
 

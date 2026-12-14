@@ -72,6 +72,15 @@ func serveNotify(ctx context.Context, b *bot.Bot) {
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(resp)
 	})
+	mux.HandleFunc("POST /permission", func(w http.ResponseWriter, r *http.Request) {
+		var req permReq
+		if err := json.NewDecoder(io.LimitReader(r.Body, 4<<20)).Decode(&req); err != nil {
+			http.Error(w, "bad request", http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(askPermission(ctx, b, req))
+	})
 	srv := &http.Server{Handler: mux, ReadHeaderTimeout: 5 * time.Second}
 	go func() {
 		<-ctx.Done()
@@ -203,6 +212,10 @@ func runMCP() {
 		case "ping":
 			reply(m.ID, map[string]any{})
 		case "tools/list":
+			if os.Getenv(jobEnv) != "" {
+				reply(m.ID, map[string]any{"tools": []any{permToolDef}})
+				continue
+			}
 			reply(m.ID, map[string]any{"tools": []any{map[string]any{
 				"name":        "telegram_notify",
 				"description": notifyToolDesc,
@@ -218,10 +231,22 @@ func runMCP() {
 			var p struct {
 				Name      string `json:"name"`
 				Arguments struct {
-					Message string `json:"message"`
+					Message  string          `json:"message"`
+					ToolName string          `json:"tool_name"`
+					Input    json.RawMessage `json:"input"`
 				} `json:"arguments"`
 			}
-			if json.Unmarshal(m.Params, &p) != nil || p.Name != "telegram_notify" {
+			if json.Unmarshal(m.Params, &p) != nil {
+				fail(m.ID, -32602, "bad params")
+				continue
+			}
+			if p.Name == "permission_prompt" && os.Getenv(jobEnv) != "" {
+				reply(m.ID, map[string]any{
+					"content": []any{map[string]any{"type": "text", "text": callPermission(p.Arguments.ToolName, p.Arguments.Input)}},
+				})
+				continue
+			}
+			if p.Name != "telegram_notify" || os.Getenv(jobEnv) != "" {
 				fail(m.ID, -32602, "unknown tool")
 				continue
 			}
@@ -236,6 +261,48 @@ func runMCP() {
 	}
 }
 
+var permToolDef = map[string]any{
+	"name":        "permission_prompt",
+	"description": "Internal: asks the user in Telegram to approve a tool call or answer a question. Called by Claude Code, not by the model.",
+	"inputSchema": map[string]any{
+		"type": "object",
+		"properties": map[string]any{
+			"tool_name":   map[string]any{"type": "string"},
+			"input":       map[string]any{"type": "object"},
+			"tool_use_id": map[string]any{"type": "string"},
+		},
+		"required": []string{"tool_name", "input"},
+	},
+}
+
+func socketClient(timeout time.Duration) *http.Client {
+	return &http.Client{Timeout: timeout, Transport: &http.Transport{
+		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			return (&net.Dialer{}).DialContext(ctx, "unix", socketPath())
+		},
+	}}
+}
+
+// callPermission waits, without a time limit, for the user's answer; the bot
+// ends the wait when the job stops or times out.
+func callPermission(tool string, input json.RawMessage) string {
+	deny := func(msg string) string {
+		data, _ := json.Marshal(permResult{Behavior: "deny", Message: msg})
+		return string(data)
+	}
+	body, _ := json.Marshal(permReq{Token: os.Getenv(jobEnv), ToolName: tool, Input: input})
+	r, err := socketClient(0).Post("http://bot/permission", "application/json", strings.NewReader(string(body)))
+	if err != nil {
+		return deny("claude-tg-bot is not reachable: " + err.Error())
+	}
+	defer r.Body.Close()
+	data, _ := io.ReadAll(io.LimitReader(r.Body, 4<<20))
+	if r.StatusCode != http.StatusOK {
+		return deny("bot refused: " + strings.TrimSpace(string(data)))
+	}
+	return strings.TrimSpace(string(data))
+}
+
 func callNotify(msg string) (string, bool) {
 	if strings.TrimSpace(msg) == "" {
 		return "message is empty", true
@@ -243,12 +310,7 @@ func callNotify(msg string) (string, bool) {
 	sid, dir := currentSession()
 	body, _ := json.Marshal(notifyReq{Text: msg, SessionID: sid, ProjectDir: dir})
 
-	c := &http.Client{Timeout: 30 * time.Second, Transport: &http.Transport{
-		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-			return (&net.Dialer{}).DialContext(ctx, "unix", socketPath())
-		},
-	}}
-	r, err := c.Post("http://bot/notify", "application/json", strings.NewReader(string(body)))
+	r, err := socketClient(30*time.Second).Post("http://bot/notify", "application/json", strings.NewReader(string(body)))
 	if err != nil {
 		return "claude-tg-bot is not reachable (is the service running?): " + err.Error(), true
 	}
