@@ -82,6 +82,9 @@ func main() {
 	if err != nil {
 		log.Fatalf("bot: %v", err)
 	}
+	if _, err := b.SetMyCommands(ctx, &bot.SetMyCommandsParams{Commands: commands}); err != nil {
+		log.Printf("setMyCommands: %v", err)
+	}
 	go serveNotify(ctx, b)
 	log.Printf("started; users=%d", len(cfg.AllowedUsers))
 	for id := range cfg.AllowedUsers {
@@ -107,7 +110,7 @@ func handle(ctx context.Context, b *bot.Bot, u *models.Update) {
 
 	switch strings.SplitN(cmd, "@", 2)[0] {
 	case "/start", "/help":
-		send(ctx, b, chat, helpText)
+		send(ctx, b, chat, helpText())
 	case "/new":
 		mu.Lock()
 		user(uid).SessionID = ""
@@ -195,17 +198,28 @@ func handle(ctx context.Context, b *bot.Bot, u *models.Update) {
 	}
 }
 
-const helpText = `Prompt yoz — Claude loyihada bajaradi.
+// commands is the menu Telegram shows on "/" and the body of /help.
+var commands = []models.BotCommand{
+	{Command: "new", Description: "yangi sessiya"},
+	{Command: "stop", Description: "ishlayotganini to'xtatish"},
+	{Command: "status", Description: "holat"},
+	{Command: "pwd", Description: "joriy loyiha"},
+	{Command: "ls", Description: "loyihalar ro'yxati"},
+	{Command: "cd", Description: "loyihani almashtirish: /cd <nom|yo'l>"},
+	{Command: "diff", Description: "git diff --stat"},
+	{Command: "pc", Description: "shu sessiyani kompyuterda ochish buyrug'i"},
+	{Command: "attach", Description: "kompyuterdagi sessiyaga ulanish: /attach <id>"},
+	{Command: "help", Description: "yordam"},
+}
 
-/new — yangi sessiya
-/stop — ishlayotganini to'xtatish
-/status — holat
-/pwd — joriy loyiha
-/ls — loyihalar ro'yxati
-/cd <nom|yo'l> — loyihani almashtirish
-/diff — git diff --stat
-/pc — shu sessiyani kompyuterda ochish buyrug'i
-/attach <id> — kompyuterdagi sessiyaga ulanish`
+func helpText() string {
+	var sb strings.Builder
+	sb.WriteString("Prompt yoz — Claude loyihada bajaradi.\n")
+	for _, c := range commands {
+		sb.WriteString("\n/" + c.Command + " — " + c.Description)
+	}
+	return sb.String()
+}
 
 func ask(ctx context.Context, b *bot.Bot, uid, chat int64, prompt string) {
 	mu.Lock()
