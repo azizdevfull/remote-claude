@@ -280,7 +280,7 @@ Barcha sozlamalar `.env` faylida. Bot `.env` ni avval binary yonidan, keyin jori
 - `ALLOWED_TOOLS` dagi toollar so'ramasdan ishlaydi.
 - `BLOCKED_TOOLS` dagi toollar so'ramasdan rad etiladi.
 - Qolgan har qanday tool uchun bot Telegram'da so'raydi: buyruq yoki fayl yo'li, **✅ Ruxsat** va **❌ Rad** tugmalari bilan. Tugma o'rniga matn yozsangiz, so'rov rad etiladi va matningiz Claude'ga izoh bo'lib boradi (masalan: "yo'q, avval testlarni yur").
-- Claude variantli savol bersa, har bir variant tugma bo'lib keladi. Bir nechta tanlash mumkin bo'lsa, tanlab «Tayyor» ni bosasiz. Ro'yxatda yo'q javob uchun matn yozing.
+- Claude variantli savol bersa, har bir variant tugma bo'lib keladi. Bir nechta tanlash mumkin bo'lsa, tanlab «Tayyor» ni bosasiz. Ro'yxatda yo'q javob uchun **✍️ Boshqa** ni bosib (yoki shunchaki) matn yozing.
 - Javob kutilayotganda `/stop` yoki vaqt tugashi so'rovni yopadi.
 
 Bu `claude -p --permission-prompt-tool` orqali ishlaydi: har bir vazifada bot o'z binary'sini `tgbot` MCP server qilib ulaydi va Claude Code ruxsat so'rovlarini unga beradi.

@@ -204,11 +204,11 @@ func (p *prompt) questionView() (string, models.ReplyMarkup) {
 		}
 		rows = append(rows, []models.InlineKeyboardButton{{Text: truncate(label, 60), CallbackData: p.id + ":" + strconv.Itoa(i)}})
 	}
+	rows = append(rows, []models.InlineKeyboardButton{{Text: "✍️ Boshqa (o'zim yozaman)", CallbackData: p.id + ":other"}})
 	if q.MultiSelect {
 		sb.WriteString("\n\nBir nechtasini tanlab, «Tayyor» ni bosing.")
 		rows = append(rows, []models.InlineKeyboardButton{{Text: "✔️ Tayyor", CallbackData: p.id + ":ok"}})
 	}
-	sb.WriteString("\nO'z javobingiz bo'lsa, matn qilib yozing.")
 	rows = append(rows, []models.InlineKeyboardButton{{Text: "❌ Bekor qilish", CallbackData: p.id + ":deny"}})
 	return sb.String(), &models.InlineKeyboardMarkup{InlineKeyboard: rows}
 }
@@ -257,17 +257,25 @@ func answerPrompt(ctx context.Context, b *bot.Bot, p *prompt, choice, text strin
 	}
 
 	q := p.ask[p.qi]
+	var labels []string
+	for i, o := range q.Options {
+		if p.picked[i] {
+			labels = append(labels, o.Label)
+		}
+	}
 	var answer string
 	switch {
 	case text != "":
-		answer = text
-	case choice == "ok":
-		var labels []string
-		for i, o := range q.Options {
-			if p.picked[i] {
-				labels = append(labels, o.Label)
-			}
+		answer = strings.Join(append(labels, text), ", ")
+	case choice == "other":
+		hint := "✍️ Javobingizni yozing:"
+		if len(labels) > 0 {
+			hint = "✍️ Tanlanganlar: " + strings.Join(labels, ", ") + "\nQo'shimcha javobingizni yozing:"
 		}
+		b.SendMessage(ctx, &bot.SendMessageParams{ChatID: p.chat, Text: hint,
+			ReplyMarkup: &models.ForceReply{ForceReply: true, InputFieldPlaceholder: truncate(q.Question, 60)}})
+		return
+	case choice == "ok":
 		if len(labels) == 0 {
 			return
 		}
