@@ -18,6 +18,7 @@ Bot Go'da yozilgan, bitta binary fayldan iborat va ~10 MB RAM ishlatadi.
 - Har bir javob oxirida sarflangan vaqt, turnlar soni va narx ko'rsatiladi.
 - Vaqt chegarasi bor (standart 30 daqiqa). `/stop` vazifani darhol to'xtatadi.
 - Claude ishlatishi mumkin bo'lgan buyruqlar `.env` faylida aniq ro'yxat bilan cheklanadi.
+- Kompyuterdagi Claude Code'ga "natijani telegramga yubor" desangiz, natija botga keladi va suhbatni botdan davom ettirasiz (`telegram_notify` MCP tool).
 
 ---
 
@@ -69,6 +70,8 @@ Keyin WSL'da bo'lsangiz, [6-qadam](#6-windows-yonganda-wslni-ishga-tushirish-faq
 | `make restart` | qayta build qilib, service'ni qayta ishga tushirish |
 | `make status` | service holati |
 | `make logs` | jonli loglar |
+| `make mcp` | `telegram` MCP server'ni Claude Code'ga ulash (barcha loyihalar uchun) |
+| `make mcp-remove` | uni uzish |
 | `make enable` / `make disable` | boot'da avtomatik yonishini yoqish yoki o'chirish |
 | `make clean` | binary'ni o'chirish |
 | `make help` | shu ro'yxat |
@@ -223,6 +226,33 @@ Bot ochgan sessiyalar kompyuterdagi `claude` ning `/resume` ro'yxatida **chiqmay
 
 Bitta sessiyaga ikkala tomondan bir vaqtda yozmang: suhbat tarixi aralashib ketadi.
 
+### Kompyuterdan vazifa berib, natijani botda olish
+
+Bir martalik sozlash (bot service ishlab turgan bo'lishi kerak):
+
+```bash
+make mcp
+```
+
+Bu `claude mcp add --scope user telegram -- <papka>/claude-tg-bot mcp` ni bajaradi. Endi kompyuterda Claude Code'ga shunday yozasiz:
+
+> testlarni tuzat, tugagach natijani telegramga yubor
+
+Claude ishni tugatib, `telegram_notify` tool'ini chaqiradi. Shunda:
+
+1. Natija botda "💻 Kompyuterdagi Claude" sarlavhasi bilan keladi.
+2. Bot shu sessiyani o'zi `/attach` qiladi va loyihani o'sha papkaga o'tkazadi.
+3. Botga keyingi yozgan xabaringiz shu suhbatni davom ettiradi.
+
+Qanday ishlaydi: Claude Code `claude-tg-bot mcp` jarayonini ishga tushiradi. U sessiya ID'sini `~/.claude/sessions/<pid>.json` dan oladi va natijani botga `~/.config/claude-tg-bot/notify.sock` unix socket orqali beradi (faqat sizning foydalanuvchingiz ulana oladi). Telegram'ga xabarni botning o'zi yuboradi.
+
+Eslatmalar:
+
+- Tool birinchi marta ruxsat so'raydi. So'ramasin desangiz, `~/.claude/settings.json` dagi `permissions.allow` ga `mcp__telegram__telegram_notify` ni qo'shing.
+- Sessiya faqat loyiha `ROOT_DIR` ichida bo'lsa ulanadi. Bo'lmasa xabar baribir keladi, lekin sessiya ulanmaydi.
+- Bot shu payt boshqa vazifani bajarayotgan bo'lsa ham sessiya ulanmaydi, xabarda sababi yoziladi.
+- Natija kelgach, kompyuterdagi oynada shu sessiyaga yozmang (yoki uni yoping): endi suhbat botda davom etadi.
+
 ---
 
 ## Sozlamalar
@@ -240,6 +270,8 @@ Barcha sozlamalar `.env` faylida. Bot `.env` ni avval binary yonidan, keyin jori
 | `PERMISSION_MODE` | `acceptEdits` | Claude Code ruxsat rejimi |
 | `ALLOWED_TOOLS` | bo'sh | ruxsat etilgan toollar, vergul bilan |
 | `BLOCKED_TOOLS` | bo'sh | taqiqlangan toollar, vergul bilan |
+| `NOTIFY_USER_ID` | yagona foydalanuvchi | kompyuterdan yuborilgan natijalar kimga borishi (bir nechta ID bo'lsa majburiy) |
+| `NOTIFY_SOCKET` | `~/.config/claude-tg-bot/notify.sock` | MCP tool va bot o'rtasidagi socket |
 | `STATE_FILE` | `~/.config/claude-tg-bot/state.json` | sessiyalar saqlanadigan fayl |
 
 ### Ruxsatlar (`ALLOWED_TOOLS` / `BLOCKED_TOOLS`)
@@ -324,7 +356,8 @@ Windows'da Task Scheduler vazifasini ham o'chiring, BotFather'da esa `/deletebot
 
 | Fayl | Vazifasi |
 |---|---|
-| `main.go` | botning butun kodi |
+| `main.go` | bot: Telegram buyruqlari va `claude -p` ishga tushirish |
+| `notify.go` | `telegram_notify` MCP server va kompyuterdan botga sessiya uzatish |
 | `.env.example` | sozlamalar namunasi |
 | `.env` | haqiqiy sozlamalar (git'ga kirmaydi) |
 | `Makefile` | build, o'rnatish va service boshqaruvi |

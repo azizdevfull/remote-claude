@@ -9,7 +9,7 @@ GO_DIR     := $(dir $(shell command -v go))
 SVC_PATH   := $(CLAUDE_DIR):$(GO_DIR):/usr/local/bin:/usr/bin:/bin
 
 .DEFAULT_GOAL := build
-.PHONY: help build run env setup install uninstall start stop restart status logs enable disable clean
+.PHONY: help build run env setup install uninstall start stop restart status logs enable disable mcp mcp-remove clean
 
 help: ## Show this list
 	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  make %-10s %s\n", $$1, $$2}'
@@ -64,6 +64,14 @@ enable: ## Start at boot
 
 disable: ## Do not start at boot
 	sudo systemctl disable $(SERVICE)
+
+mcp: build ## Register the telegram MCP server in Claude Code (all projects)
+	claude mcp remove --scope user telegram >/dev/null 2>&1 || true
+	claude mcp add --scope user telegram -- $(CURDIR)/$(APP) mcp
+	@echo "Done. In Claude Code: '... natijani telegramga yubor'."
+
+mcp-remove: ## Unregister the telegram MCP server
+	claude mcp remove --scope user telegram
 
 clean: ## Remove the binary
 	rm -f $(APP)

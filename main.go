@@ -68,6 +68,10 @@ func main() {
 	base, _ := os.Executable()
 	loadEnv(filepath.Join(filepath.Dir(base), ".env"))
 	loadEnv(".env")
+	if len(os.Args) > 1 && os.Args[1] == "mcp" {
+		runMCP()
+		return
+	}
 	cfg = readConfig()
 	loadState()
 
@@ -78,6 +82,7 @@ func main() {
 	if err != nil {
 		log.Fatalf("bot: %v", err)
 	}
+	go serveNotify(ctx, b)
 	log.Printf("started; users=%d", len(cfg.AllowedUsers))
 	for id := range cfg.AllowedUsers {
 		mu.Lock()
@@ -388,15 +393,9 @@ func changeDir(uid int64, arg string) string {
 	if !filepath.IsAbs(p) {
 		p = filepath.Join(cfg.RootDir, p)
 	}
-	p, err := filepath.EvalSymlinks(filepath.Clean(p))
+	p, err := insideRoot(p)
 	if err != nil {
-		return "Topilmadi: " + arg
-	}
-	if rel, err := filepath.Rel(cfg.RootDir, p); err != nil || strings.HasPrefix(rel, "..") {
-		return "Ruxsat yo'q: faqat " + cfg.RootDir + " ichida."
-	}
-	if fi, err := os.Stat(p); err != nil || !fi.IsDir() {
-		return "Papka emas: " + p
+		return "Bo'lmadi: " + arg + " (" + err.Error() + ")"
 	}
 	mu.Lock()
 	defer mu.Unlock()
