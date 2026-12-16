@@ -35,7 +35,7 @@ type config struct {
 	PermMode     string
 	Timeout      time.Duration
 	StateFile    string
-	Stream       bool // live drafts while Claude works
+	Stream       bool // live message while Claude works
 }
 
 type userState struct {
@@ -99,10 +99,6 @@ func main() {
 }
 
 func handle(ctx context.Context, b *bot.Bot, u *models.Update) {
-	if s := u.StoppedMessageGeneration; s != nil {
-		handleStop(ctx, b, s)
-		return
-	}
 	if cq := u.CallbackQuery; cq != nil {
 		if cfg.AllowedUsers[cq.From.ID] {
 			handleCallback(ctx, b, cq)
@@ -246,8 +242,8 @@ func ask(ctx context.Context, b *bot.Bot, uid, chat int64, prompt string) {
 	running, runner = true, uid
 	jctx, c := context.WithTimeout(ctx, cfg.Timeout)
 	cancel = c
-	token, draft := newToken(16), newDraftID()
-	jobToken, jobChat, jobCtx, jobDraft = token, chat, jctx, draft
+	token := newToken(16)
+	jobToken, jobChat, jobCtx = token, chat, jctx
 	u := user(uid)
 	dir, sid := u.ProjectDir, u.SessionID
 	mu.Unlock()
@@ -256,7 +252,7 @@ func ask(ctx context.Context, b *bot.Bot, uid, chat int64, prompt string) {
 		c()
 		mu.Lock()
 		running, runner, cancel = false, 0, nil
-		jobToken, jobChat, jobCtx, jobDraft = "", 0, nil, 0
+		jobToken, jobChat, jobCtx = "", 0, nil
 		mu.Unlock()
 	}()
 
@@ -272,7 +268,7 @@ func ask(ctx context.Context, b *bot.Bot, uid, chat int64, prompt string) {
 		case <-stopCh:
 		}
 	}()
-	go showProgress(ctx, stopCh, shown, b, chat, draft, pr)
+	go showProgress(ctx, stopCh, shown, b, chat, pr)
 
 	args := []string{"-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages",
 		"--permission-mode", cfg.PermMode}
@@ -298,28 +294,39 @@ func ask(ctx context.Context, b *bot.Bot, uid, chat int64, prompt string) {
 	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
+	failStart := func(err error) {
+		stopShow()
+		pr.mu.Lock()
+		live := pr.msgID
+		pr.mu.Unlock()
+		replaceLive(ctx, b, chat, live, "❌ Xato: "+err.Error())
+	}
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
-		send(ctx, b, chat, "❌ Xato: "+err.Error())
+		failStart(err)
 		return
 	}
 
 	start := time.Now()
 	if err := cmd.Start(); err != nil {
-		send(ctx, b, chat, "❌ Xato: "+err.Error())
+		failStart(err)
 		return
 	}
 	res, junk := readStream(stdout, pr)
 	err = cmd.Wait()
 	took := time.Since(start).Round(time.Second)
 	stopShow()
+	pr.mu.Lock()
+	live := pr.msgID
+	pr.mu.Unlock()
 
 	if jctx.Err() == context.DeadlineExceeded {
-		send(ctx, b, chat, fmt.Sprintf("⌛ Vaqt tugadi (%s).", cfg.Timeout))
+		replaceLive(ctx, b, chat, live, fmt.Sprintf("⌛ Vaqt tugadi (%s).", cfg.Timeout))
 		return
 	}
 	if jctx.Err() == context.Canceled {
-		return // /stop already replied
+		deleteLive(ctx, b, chat, live) // /stop already replied
+		return
 	}
 
 	if res == nil {
@@ -327,7 +334,7 @@ func ask(ctx context.Context, b *bot.Bot, uid, chat int64, prompt string) {
 		if err != nil {
 			msg = err.Error() + "\n" + msg
 		}
-		send(ctx, b, chat, "❌ Xato:\n"+tail(msg, 3000))
+		replaceLive(ctx, b, chat, live, "❌ Xato:\n"+tail(msg, 3000))
 		return
 	}
 	r := *res
@@ -346,7 +353,7 @@ func ask(ctx context.Context, b *bot.Bot, uid, chat int64, prompt string) {
 		head = "⚠️"
 	}
 	footer := fmt.Sprintf("— %s · %d turn · $%.3f", took, r.NumTurns, r.CostUSD)
-	sendLong(ctx, b, chat, head+" "+strings.TrimSpace(r.Result), footer)
+	finishLive(ctx, b, chat, live, took, head+" "+strings.TrimSpace(r.Result), footer)
 }
 
 // telegramHint steers Claude's answers toward what Telegram can render.

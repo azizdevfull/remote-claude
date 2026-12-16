@@ -1,20 +1,19 @@
 // Live progress of a job in Telegram.
 //
 // Claude runs with --output-format stream-json --include-partial-messages.
-// While it works, the bot shows the text being written and the tool in use
-// as a Telegram message draft (sendMessageDraft): an ephemeral preview that
-// animates in place and lasts ~30 s unless refreshed. The final answer is
-// still sent as normal messages, which replace the draft.
+// When a job starts the bot sends one "working" message and keeps editing it
+// with the tool in use and the text being written. When the job ends that
+// message becomes the answer; after a long job it is replaced by a new
+// message instead, because edits do not notify the user.
 package main
 
 import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"log"
-	"math/rand/v2"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -24,9 +23,9 @@ import (
 )
 
 const (
-	draftEvery   = 800 * time.Millisecond // Telegram rate-limits drafts; this is gentle
-	draftRefresh = 20 * time.Second       // a draft lives ~30 s, refresh before it fades
-	draftMax     = 3500                   // runes of text shown, under the 4096 cap
+	editEvery  = 1200 * time.Millisecond // Telegram allows about one edit a second per chat
+	liveMax    = 3500                    // runes of text shown, under the 4096 cap
+	notifyFrom = 20 * time.Second        // answers to longer jobs come as a new message
 )
 
 type streamEvent struct {
@@ -50,10 +49,11 @@ type apiEvent struct {
 	} `json:"delta"`
 }
 
-// progress is what the draft shows: the current tool and the text of the
+// progress is what the live message shows: the current tool and the text of the
 // assistant message being written.
 type progress struct {
 	mu     sync.Mutex
+	msgID  int // the live message, 0 if it could not be sent
 	status string
 	text   strings.Builder
 	dirty  bool
@@ -66,13 +66,13 @@ func (p *progress) set(f func()) {
 	p.mu.Unlock()
 }
 
-// view returns the draft text and whether it changed since the last call.
+// view returns the live text and whether it changed since the last call.
 func (p *progress) view() (string, bool) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	changed := p.dirty
 	p.dirty = false
-	body := tail(p.text.String(), draftMax)
+	body := tail(p.text.String(), liveMax)
 	if p.status == "" {
 		return body, changed
 	}
@@ -142,34 +142,44 @@ func toolStatus(name string, input json.RawMessage) string {
 	return "🔧 " + name + ": " + detail
 }
 
-// showProgress keeps the draft (or, if drafts fail, "typing…") up to date
-// until stop closes, then closes done. Requests use ctx, not the job's
-// context: a draft cancelled mid-flight may still reach Telegram and land
-// after the final answer, leaving a stale draft on screen. Waiting for done
-// before sending the answer keeps the order. It pauses while a permission
-// prompt waits in the chat, so the draft does not cover the buttons.
-func showProgress(ctx context.Context, stop <-chan struct{}, done chan<- struct{}, b *bot.Bot, chat int64, draftID int, pr *progress) {
+const liveStart = "⏳ Ishlayapman…"
+
+// showProgress sends the live message and edits it until stop closes, then
+// closes done. Requests use ctx, not the job's context, so an edit is never
+// cut off half way. If the live message cannot be sent it shows "typing…".
+func showProgress(ctx context.Context, stop <-chan struct{}, done chan<- struct{}, b *bot.Bot, chat int64, pr *progress) {
 	defer close(done)
-	useDraft := cfg.Stream
-	var last time.Time
-	t := time.NewTicker(draftEvery)
+	if cfg.Stream {
+		if m, err := b.SendMessage(ctx, &bot.SendMessageParams{ChatID: chat, Text: liveStart}); err == nil {
+			pr.mu.Lock()
+			pr.msgID = m.ID
+			pr.mu.Unlock()
+		} else {
+			log.Printf("live message: %v", err)
+		}
+	}
+	pr.mu.Lock()
+	id := pr.msgID
+	pr.mu.Unlock()
+
+	var lastTyping, next time.Time
+	t := time.NewTicker(300 * time.Millisecond)
 	defer t.Stop()
 	for {
-		if useDraft {
-			text, changed := pr.view()
-			if pendingFor(chat) == nil && (changed || time.Since(last) > draftRefresh) {
-				_, err := b.SendMessageDraft(ctx, &bot.SendMessageDraftParams{
-					ChatID: chat, DraftID: strconv.Itoa(draftID), Text: text, CanStop: true,
-				})
-				if err != nil && ctx.Err() == nil {
-					log.Printf("sendMessageDraft (falling back to typing): %v", err)
-					useDraft = false
-				}
-				last = time.Now()
-			}
-		} else if time.Since(last) > 4*time.Second {
+		if time.Since(lastTyping) > 4*time.Second {
 			b.SendChatAction(ctx, &bot.SendChatActionParams{ChatID: chat, Action: models.ChatActionTyping})
-			last = time.Now()
+			lastTyping = time.Now()
+		}
+		if id != 0 && time.Now().After(next) {
+			if text, changed := pr.view(); changed && text != "" {
+				_, err := b.EditMessageText(ctx, &bot.EditMessageTextParams{ChatID: chat, MessageID: id, Text: text,
+					LinkPreviewOptions: &models.LinkPreviewOptions{IsDisabled: bot.True()}})
+				next = time.Now().Add(editEvery)
+				var tm *bot.TooManyRequestsError
+				if errors.As(err, &tm) {
+					next = time.Now().Add(time.Duration(tm.RetryAfter) * time.Second)
+				}
+			}
 		}
 		select {
 		case <-stop:
@@ -181,16 +191,52 @@ func showProgress(ctx context.Context, stop <-chan struct{}, done chan<- struct{
 	}
 }
 
-func newDraftID() int { return rand.IntN(1<<31-2) + 1 }
+// replaceLive puts text in the live message, or sends it if there is none.
+func replaceLive(ctx context.Context, b *bot.Bot, chat int64, id int, text string) {
+	if id != 0 {
+		if _, err := b.EditMessageText(ctx, &bot.EditMessageTextParams{ChatID: chat, MessageID: id, Text: text}); err == nil {
+			return
+		}
+	}
+	send(ctx, b, chat, text)
+}
 
-// handleStop answers the draft's stop button like /stop.
-func handleStop(ctx context.Context, b *bot.Bot, s *models.MessageGenerationStopped) {
-	mu.Lock()
-	c, chat, id := cancel, jobChat, jobDraft
-	mu.Unlock()
-	if c == nil || s.Chat.ID != chat || s.DraftID != id {
+func deleteLive(ctx context.Context, b *bot.Bot, chat int64, id int) {
+	if id != 0 {
+		b.DeleteMessage(ctx, &bot.DeleteMessageParams{ChatID: chat, MessageID: id})
+	}
+}
+
+// finishLive turns the live message into the answer. After a long job, or
+// for an answer too long for one message, it removes the live message and
+// sends the answer anew so the user gets a notification.
+func finishLive(ctx context.Context, b *bot.Bot, chat int64, id int, took time.Duration, md, footer string) {
+	if id == 0 || took >= notifyFrom || len([]rune(md)) > 12000 {
+		deleteLive(ctx, b, chat, id)
+		sendLong(ctx, b, chat, md, footer)
 		return
 	}
-	c()
-	send(ctx, b, chat, "⛔ To'xtatildi.")
+	chunks := splitMarkdown(md, 3500)
+	chunks[len(chunks)-1] += "\n\n*" + footer + "*"
+	if !editMD(ctx, b, chat, id, chunks[0]) {
+		deleteLive(ctx, b, chat, id)
+		sendMD(ctx, b, chat, chunks[0])
+	}
+	for _, c := range chunks[1:] {
+		sendMD(ctx, b, chat, c)
+	}
+}
+
+// editMD edits a message to Markdown rendered as HTML, falling back to plain text.
+func editMD(ctx context.Context, b *bot.Bot, chat int64, id int, md string) bool {
+	p := &bot.EditMessageTextParams{ChatID: chat, MessageID: id, Text: mdToHTML(md), ParseMode: models.ParseModeHTML,
+		LinkPreviewOptions: &models.LinkPreviewOptions{IsDisabled: bot.True()}}
+	if _, err := b.EditMessageText(ctx, p); err == nil {
+		return true
+	} else {
+		log.Printf("edit html (falling back to plain): %v", err)
+	}
+	p.Text, p.ParseMode = md, ""
+	_, err := b.EditMessageText(ctx, p)
+	return err == nil
 }

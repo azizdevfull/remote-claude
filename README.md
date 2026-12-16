@@ -15,7 +15,7 @@ Bot Go'da yozilgan, bitta binary fayldan iborat va ~10 MB RAM ishlatadi.
 - Har bir foydalanuvchining sessiyasi va joriy loyihasi alohida saqlanadi. Bot qayta ishga tushganda ham yo'qolmaydi.
 - Bir vaqtda faqat bitta Claude vazifasi ishlaydi, shunda ikki sessiya bir xil fayllarni birdan tahrirlamaydi.
 - Uzun javoblar bir necha xabarga bo'linadi, juda uzunlari `.md` fayl bo'lib keladi.
-- **Jonli ko'rinish (streaming):** Claude ishlayotganda bot Telegram'ning `sendMessageDraft` metodi bilan javob yozilayotganini va ishlatilayotgan tool'ni (`🔧 Bash: go test ./...`) jonli ko'rsatadi. Draftdagi stop tugmasi `/stop` bilan bir xil ishlaydi. Yakuniy javob oddiy xabar bo'lib keladi.
+- **Jonli ko'rinish:** Claude ishlayotganda bot bitta xabar yuboradi va uni tahrirlab boradi: ishlatilayotgan tool (`🔧 Bash: go test ./...`) va yozilayotgan matn ko'rinib turadi. Tugagach shu xabar yakuniy javobga aylanadi. 20 soniyadan uzoq ishlarda esa javob bildirishnoma kelishi uchun yangi xabar bo'lib keladi.
 - Har bir javob oxirida sarflangan vaqt, turnlar soni va narx ko'rsatiladi.
 - Vaqt chegarasi bor (standart 30 daqiqa). `/stop` vazifani darhol to'xtatadi.
 - `ALLOWED_TOOLS` dagi buyruqlar so'ramasdan bajariladi. Qolganlari uchun bot Telegram'da **✅ Ruxsat / ❌ Rad** tugmalari bilan so'raydi.
@@ -272,7 +272,7 @@ Barcha sozlamalar `.env` faylida. Bot `.env` ni avval binary yonidan, keyin jori
 | `PERMISSION_MODE` | `acceptEdits` | Claude Code ruxsat rejimi |
 | `ALLOWED_TOOLS` | bo'sh | ruxsat etilgan toollar, vergul bilan |
 | `BLOCKED_TOOLS` | bo'sh | taqiqlangan toollar, vergul bilan |
-| `STREAM` | `true` | `false` bo'lsa jonli draft o'rniga faqat "typing..." ko'rsatiladi |
+| `STREAM` | `true` | `false` bo'lsa jonli xabar o'rniga faqat "typing..." ko'rsatiladi |
 | `NOTIFY_USER_ID` | yagona foydalanuvchi | kompyuterdan yuborilgan natijalar kimga borishi (bir nechta ID bo'lsa majburiy) |
 | `NOTIFY_SOCKET` | `~/.config/claude-tg-bot/notify.sock` | MCP tool va bot o'rtasidagi socket |
 | `STATE_FILE` | `~/.config/claude-tg-bot/state.json` | sessiyalar saqlanadigan fayl |
@@ -366,7 +366,7 @@ Windows'da Task Scheduler vazifasini ham o'chiring, BotFather'da esa `/deletebot
 | Fayl | Vazifasi |
 |---|---|
 | `main.go` | bot: Telegram buyruqlari va `claude -p` ishga tushirish |
-| `stream.go` | Claude stream-json'ini o'qish va jonli draft ko'rsatish |
+| `stream.go` | Claude stream-json'ini o'qish va jonli xabarni tahrirlab borish |
 | `perm.go` | ruxsat so'rovlari va Claude savollarini Telegram tugmalari orqali so'rash |
 | `notify.go` | `telegram_notify` MCP server va kompyuterdan botga sessiya uzatish |
 | `.env.example` | sozlamalar namunasi |

@@ -70,7 +70,6 @@ var (
 	jobToken string
 	jobChat  int64
 	jobCtx   context.Context
-	jobDraft int
 )
 
 func newToken(n int) string {
