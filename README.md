@@ -15,6 +15,7 @@ Bot Go'da yozilgan, bitta binary fayldan iborat va ~10 MB RAM ishlatadi.
 - Har bir foydalanuvchining sessiyasi va joriy loyihasi alohida saqlanadi. Bot qayta ishga tushganda ham yo'qolmaydi.
 - Bir vaqtda faqat bitta Claude vazifasi ishlaydi, shunda ikki sessiya bir xil fayllarni birdan tahrirlamaydi.
 - Uzun javoblar bir necha xabarga bo'linadi, juda uzunlari `.md` fayl bo'lib keladi.
+- **Jonli ko'rinish (streaming):** Claude ishlayotganda bot Telegram'ning `sendMessageDraft` metodi bilan javob yozilayotganini va ishlatilayotgan tool'ni (`🔧 Bash: go test ./...`) jonli ko'rsatadi. Draftdagi stop tugmasi `/stop` bilan bir xil ishlaydi. Yakuniy javob oddiy xabar bo'lib keladi.
 - Har bir javob oxirida sarflangan vaqt, turnlar soni va narx ko'rsatiladi.
 - Vaqt chegarasi bor (standart 30 daqiqa). `/stop` vazifani darhol to'xtatadi.
 - `ALLOWED_TOOLS` dagi buyruqlar so'ramasdan bajariladi. Qolganlari uchun bot Telegram'da **✅ Ruxsat / ❌ Rad** tugmalari bilan so'raydi.
@@ -211,7 +212,7 @@ Claude ishlayotganda chatda "typing..." ko'rinadi. Tugagach javob keladi:
 ### Qanday ishlashi haqida
 
 - Har bir xabar shu buyruqni ishga tushiradi:
-  `claude -p --output-format json --permission-mode <mode> --allowedTools ... --resume <session>`
+  `claude -p --output-format stream-json --verbose --include-partial-messages --permission-mode <mode> --allowedTools ... --resume <session>`
 - Prompt `stdin` orqali uzatiladi, shuning uchun `-` bilan boshlangan matn flag bo'lib o'qilmaydi.
 - Bitta vazifa ishlayotganda boshqa xabar kelsa, bot "oldingi vazifa hali ishlayapti" deb javob beradi.
 - Har bir foydalanuvchining holati `~/.config/claude-tg-bot/state.json` faylida saqlanadi.
@@ -271,6 +272,7 @@ Barcha sozlamalar `.env` faylida. Bot `.env` ni avval binary yonidan, keyin jori
 | `PERMISSION_MODE` | `acceptEdits` | Claude Code ruxsat rejimi |
 | `ALLOWED_TOOLS` | bo'sh | ruxsat etilgan toollar, vergul bilan |
 | `BLOCKED_TOOLS` | bo'sh | taqiqlangan toollar, vergul bilan |
+| `STREAM` | `true` | `false` bo'lsa jonli draft o'rniga faqat "typing..." ko'rsatiladi |
 | `NOTIFY_USER_ID` | yagona foydalanuvchi | kompyuterdan yuborilgan natijalar kimga borishi (bir nechta ID bo'lsa majburiy) |
 | `NOTIFY_SOCKET` | `~/.config/claude-tg-bot/notify.sock` | MCP tool va bot o'rtasidagi socket |
 | `STATE_FILE` | `~/.config/claude-tg-bot/state.json` | sessiyalar saqlanadigan fayl |
@@ -364,6 +366,7 @@ Windows'da Task Scheduler vazifasini ham o'chiring, BotFather'da esa `/deletebot
 | Fayl | Vazifasi |
 |---|---|
 | `main.go` | bot: Telegram buyruqlari va `claude -p` ishga tushirish |
+| `stream.go` | Claude stream-json'ini o'qish va jonli draft ko'rsatish |
 | `perm.go` | ruxsat so'rovlari va Claude savollarini Telegram tugmalari orqali so'rash |
 | `notify.go` | `telegram_notify` MCP server va kompyuterdan botga sessiya uzatish |
 | `.env.example` | sozlamalar namunasi |

@@ -35,6 +35,7 @@ type config struct {
 	PermMode     string
 	Timeout      time.Duration
 	StateFile    string
+	Stream       bool // live drafts while Claude works
 }
 
 type userState struct {
@@ -98,6 +99,10 @@ func main() {
 }
 
 func handle(ctx context.Context, b *bot.Bot, u *models.Update) {
+	if s := u.StoppedMessageGeneration; s != nil {
+		handleStop(ctx, b, s)
+		return
+	}
 	if cq := u.CallbackQuery; cq != nil {
 		if cfg.AllowedUsers[cq.From.ID] {
 			handleCallback(ctx, b, cq)
@@ -241,8 +246,8 @@ func ask(ctx context.Context, b *bot.Bot, uid, chat int64, prompt string) {
 	running, runner = true, uid
 	jctx, c := context.WithTimeout(ctx, cfg.Timeout)
 	cancel = c
-	token := newToken(16)
-	jobToken, jobChat, jobCtx = token, chat, jctx
+	token, draft := newToken(16), newDraftID()
+	jobToken, jobChat, jobCtx, jobDraft = token, chat, jctx, draft
 	u := user(uid)
 	dir, sid := u.ProjectDir, u.SessionID
 	mu.Unlock()
@@ -251,25 +256,17 @@ func ask(ctx context.Context, b *bot.Bot, uid, chat int64, prompt string) {
 		c()
 		mu.Lock()
 		running, runner, cancel = false, 0, nil
-		jobToken, jobChat, jobCtx = "", 0, nil
+		jobToken, jobChat, jobCtx, jobDraft = "", 0, nil, 0
 		mu.Unlock()
 	}()
 
-	// keep "typing..." visible while Claude works
-	go func() {
-		t := time.NewTicker(4 * time.Second)
-		defer t.Stop()
-		for {
-			b.SendChatAction(ctx, &bot.SendChatActionParams{ChatID: chat, Action: models.ChatActionTyping})
-			select {
-			case <-jctx.Done():
-				return
-			case <-t.C:
-			}
-		}
-	}()
+	pr := &progress{}
+	showCtx, stopShow := context.WithCancel(jctx)
+	defer stopShow()
+	go showProgress(showCtx, b, chat, draft, pr)
 
-	args := []string{"-p", "--output-format", "json", "--permission-mode", cfg.PermMode}
+	args := []string{"-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages",
+		"--permission-mode", cfg.PermMode}
 	args = append(args, "--append-system-prompt", telegramHint)
 	if cfg.AllowedTools != "" {
 		args = append(args, "--allowedTools", cfg.AllowedTools)
@@ -290,12 +287,23 @@ func ask(ctx context.Context, b *bot.Bot, uid, chat int64, prompt string) {
 	cmd.Stdin = strings.NewReader(prompt) // prompt via stdin: never parsed as a flag
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		send(ctx, b, chat, "❌ Xato: "+err.Error())
+		return
+	}
 
 	start := time.Now()
-	err := cmd.Run()
+	if err := cmd.Start(); err != nil {
+		send(ctx, b, chat, "❌ Xato: "+err.Error())
+		return
+	}
+	res, junk := readStream(stdout, pr)
+	err = cmd.Wait()
 	took := time.Since(start).Round(time.Second)
+	stopShow()
 
 	if jctx.Err() == context.DeadlineExceeded {
 		send(ctx, b, chat, fmt.Sprintf("⌛ Vaqt tugadi (%s).", cfg.Timeout))
@@ -305,15 +313,15 @@ func ask(ctx context.Context, b *bot.Bot, uid, chat int64, prompt string) {
 		return // /stop already replied
 	}
 
-	var r claudeResult
-	if jerr := json.Unmarshal(stdout.Bytes(), &r); jerr != nil {
-		msg := strings.TrimSpace(stderr.String() + "\n" + stdout.String())
+	if res == nil {
+		msg := strings.TrimSpace(stderr.String() + "\n" + junk)
 		if err != nil {
 			msg = err.Error() + "\n" + msg
 		}
 		send(ctx, b, chat, "❌ Xato:\n"+tail(msg, 3000))
 		return
 	}
+	r := *res
 
 	if r.SessionID != "" {
 		mu.Lock()
@@ -459,6 +467,7 @@ func readConfig() config {
 		BlockedTools: env("BLOCKED_TOOLS", ""),
 		PermMode:     env("PERMISSION_MODE", "acceptEdits"),
 		StateFile:    env("STATE_FILE", filepath.Join(home, ".config/claude-tg-bot/state.json")),
+		Stream:       env("STREAM", "true") != "false",
 	}
 	if c.Token == "" {
 		log.Fatal("TELEGRAM_TOKEN is not set")
