@@ -261,9 +261,18 @@ func ask(ctx context.Context, b *bot.Bot, uid, chat int64, prompt string) {
 	}()
 
 	pr := &progress{}
-	showCtx, stopShow := context.WithCancel(jctx)
+	stopCh, shown := make(chan struct{}), make(chan struct{})
+	var stopOnce sync.Once
+	stopShow := func() { stopOnce.Do(func() { close(stopCh) }); <-shown }
 	defer stopShow()
-	go showProgress(showCtx, b, chat, draft, pr)
+	go func() { // a /stop or timeout ends the preview too
+		select {
+		case <-jctx.Done():
+			stopOnce.Do(func() { close(stopCh) })
+		case <-stopCh:
+		}
+	}()
+	go showProgress(ctx, stopCh, shown, b, chat, draft, pr)
 
 	args := []string{"-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages",
 		"--permission-mode", cfg.PermMode}

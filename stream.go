@@ -143,9 +143,13 @@ func toolStatus(name string, input json.RawMessage) string {
 }
 
 // showProgress keeps the draft (or, if drafts fail, "typing…") up to date
-// until ctx ends. It pauses while a permission prompt waits in the chat, so
-// the draft does not cover the buttons.
-func showProgress(ctx context.Context, b *bot.Bot, chat int64, draftID int, pr *progress) {
+// until stop closes, then closes done. Requests use ctx, not the job's
+// context: a draft cancelled mid-flight may still reach Telegram and land
+// after the final answer, leaving a stale draft on screen. Waiting for done
+// before sending the answer keeps the order. It pauses while a permission
+// prompt waits in the chat, so the draft does not cover the buttons.
+func showProgress(ctx context.Context, stop <-chan struct{}, done chan<- struct{}, b *bot.Bot, chat int64, draftID int, pr *progress) {
+	defer close(done)
 	useDraft := cfg.Stream
 	var last time.Time
 	t := time.NewTicker(draftEvery)
@@ -168,6 +172,8 @@ func showProgress(ctx context.Context, b *bot.Bot, chat int64, draftID int, pr *
 			last = time.Now()
 		}
 		select {
+		case <-stop:
+			return
 		case <-ctx.Done():
 			return
 		case <-t.C:
