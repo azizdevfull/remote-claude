@@ -21,6 +21,7 @@ Bot Go'da yozilgan, bitta binary fayldan iborat va ~10 MB RAM ishlatadi.
 - `ALLOWED_TOOLS` dagi buyruqlar so'ramasdan bajariladi. Qolganlari uchun bot Telegram'da **✅ Ruxsat / ❌ Rad** tugmalari bilan so'raydi.
 - Claude variantli savol bersa (`AskUserQuestion`), variantlar tugma bo'lib keladi. O'z javobingizni matn qilib yozsangiz ham bo'ladi.
 - Kompyuterdagi Claude Code'ga "natijani telegramga yubor" desangiz, natija botga keladi va suhbatni botdan davom ettirasiz (`telegram_notify` MCP tool).
+- Faylni Telegram'ga yuklash: "logni telegramga yubor" desangiz, Claude faylni hujjat qilib yuboradi (`telegram_send_file` MCP tool, 50 MB gacha). Kompyuterda ham, bot vazifasi ichida ham ishlaydi.
 
 ---
 
@@ -255,6 +256,18 @@ Eslatmalar:
 - Bot shu payt boshqa vazifani bajarayotgan bo'lsa ham sessiya ulanmaydi, xabarda sababi yoziladi.
 - Natija kelgach, kompyuterdagi oynada shu sessiyaga yozmang (yoki uni yoping): endi suhbat botda davom etadi.
 
+### Faylni Telegram'ga yuborish
+
+`make mcp` dan keyin kompyuterdagi Claude Code'da `telegram_send_file` tool'i ham bor:
+
+> build qilib, binary'ni telegramga yubor
+
+- Fayl botdan hujjat bo'lib keladi (yuboriladigan foydalanuvchi: `NOTIFY_USER_ID`). Izoh (caption) ixtiyoriy.
+- `telegram_notify` dan farqi: sessiyani botga ulamaydi, bir necha marta chaqirish mumkin.
+- Bot vazifasi ichida ham ishlaydi: botga "go.sum faylini yubor" deb yozsangiz, fayl shu chatga keladi. Bu tool vazifalarda ruxsat so'ramaydi.
+- Cheklov: oddiy fayl, bo'sh emas, 50 MB gacha (Telegram Bot API chegarasi).
+- Kompyuterda ruxsat so'ramasin desangiz, `permissions.allow` ga `mcp__telegram__telegram_send_file` ni qo'shing.
+
 ---
 
 ## Sozlamalar
@@ -368,7 +381,7 @@ Windows'da Task Scheduler vazifasini ham o'chiring, BotFather'da esa `/deletebot
 | `main.go` | bot: Telegram buyruqlari va `claude -p` ishga tushirish |
 | `stream.go` | Claude stream-json'ini o'qish va jonli xabarni tahrirlab borish |
 | `perm.go` | ruxsat so'rovlari va Claude savollarini Telegram tugmalari orqali so'rash |
-| `notify.go` | `telegram_notify` MCP server va kompyuterdan botga sessiya uzatish |
+| `notify.go` | `telegram_notify` va `telegram_send_file` MCP server va kompyuterdan botga sessiya uzatish |
 | `.env.example` | sozlamalar namunasi |
 | `.env` | haqiqiy sozlamalar (git'ga kirmaydi) |
 | `Makefile` | build, o'rnatish va service boshqaruvi |

@@ -273,9 +273,12 @@ func ask(ctx context.Context, b *bot.Bot, uid, chat int64, prompt string) {
 	args := []string{"-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages",
 		"--permission-mode", cfg.PermMode}
 	args = append(args, "--append-system-prompt", telegramHint)
+	// sending a file to the user's own chat needs no extra approval
+	allowed := "mcp__tgbot__telegram_send_file"
 	if cfg.AllowedTools != "" {
-		args = append(args, "--allowedTools", cfg.AllowedTools)
+		allowed = cfg.AllowedTools + "," + allowed
 	}
+	args = append(args, "--allowedTools", allowed)
 	if cfg.BlockedTools != "" {
 		args = append(args, "--disallowedTools", cfg.BlockedTools)
 	}
@@ -360,7 +363,8 @@ func ask(ctx context.Context, b *bot.Bot, uid, chat int64, prompt string) {
 const telegramHint = "Your final answer is shown in a Telegram chat on a phone. " +
 	"Keep it short. Use only simple Markdown: **bold**, *italic*, `inline code`, " +
 	"fenced code blocks, and '-' bullet lists. Never use tables or nested lists. " +
-	"Reply in the language the user writes in."
+	"Reply in the language the user writes in. " +
+	"To give the user a file (a log, an image, a build), send it with the telegram_send_file tool."
 
 var reUUID = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
 

@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/go-telegram/bot"
+	"github.com/go-telegram/bot/models"
 )
 
 type notifyReq struct {
@@ -31,6 +32,16 @@ type notifyReq struct {
 	SessionID  string `json:"session_id"`
 	ProjectDir string `json:"project_dir"`
 }
+
+// fileReq asks the bot to send a local file. Token is set only by the MCP
+// server of a bot job: then the file goes to that job's chat.
+type fileReq struct {
+	Path    string `json:"path"`
+	Caption string `json:"caption"`
+	Token   string `json:"token,omitempty"`
+}
+
+const maxUpload = 50 << 20 // Telegram Bot API limit for uploads
 
 type notifyResp struct {
 	OK       bool   `json:"ok"`
@@ -71,6 +82,18 @@ func serveNotify(ctx context.Context, b *bot.Bot) {
 		}
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(resp)
+	})
+	mux.HandleFunc("POST /file", func(w http.ResponseWriter, r *http.Request) {
+		var req fileReq
+		if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req); err != nil || req.Path == "" {
+			http.Error(w, "bad request", http.StatusBadRequest)
+			return
+		}
+		if err := sendFile(ctx, b, req); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
 	})
 	mux.HandleFunc("POST /permission", func(w http.ResponseWriter, r *http.Request) {
 		var req permReq
@@ -142,6 +165,56 @@ func handoff(ctx context.Context, b *bot.Bot, req notifyReq) (notifyResp, error)
 	return resp, nil
 }
 
+// sendFile uploads a local file as a Telegram document: to the running job's
+// chat when the request carries its token, otherwise to the notify user.
+func sendFile(ctx context.Context, b *bot.Bot, req fileReq) error {
+	var chat int64
+	if req.Token != "" {
+		mu.Lock()
+		ok := running && req.Token == jobToken
+		chat = jobChat
+		mu.Unlock()
+		if !ok {
+			return errors.New("no bot job is running for this request")
+		}
+	} else {
+		uid, err := notifyUser()
+		if err != nil {
+			return err
+		}
+		chat = uid
+	}
+	if !filepath.IsAbs(req.Path) {
+		return errors.New("path must be absolute")
+	}
+	f, err := os.Open(req.Path)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	fi, err := f.Stat()
+	switch {
+	case err != nil:
+		return err
+	case !fi.Mode().IsRegular():
+		return errors.New("not a regular file: " + req.Path)
+	case fi.Size() == 0:
+		return errors.New("file is empty: " + req.Path)
+	case fi.Size() > maxUpload:
+		return fmt.Errorf("file is %d MB, Telegram bots can send at most 50 MB", fi.Size()>>20)
+	}
+	caption := []rune(strings.TrimSpace(req.Caption))
+	if len(caption) > 1000 {
+		caption = append(caption[:1000], '…')
+	}
+	_, err = b.SendDocument(ctx, &bot.SendDocumentParams{
+		ChatID:   chat,
+		Document: &models.InputFileUpload{Filename: filepath.Base(req.Path), Data: f},
+		Caption:  string(caption),
+	})
+	return err
+}
+
 // insideRoot resolves p and checks it is a directory inside ROOT_DIR.
 func insideRoot(p string) (string, error) {
 	p, err := filepath.EvalSymlinks(filepath.Clean(p))
@@ -165,6 +238,23 @@ const notifyToolDesc = "Send a message to the user's Telegram through their clau
 	"Call it once, at the end, with the final result: what was done, what is left, anything the user must decide. " +
 	"Keep it short; use only simple Markdown (bold, italic, inline code, code blocks, '-' lists), no tables. " +
 	"Write in the user's language. After it succeeds, stop working: the user continues from Telegram."
+
+const sendFileDesc = "Send a file from this computer to the user's Telegram chat as a document (at most 50 MB). " +
+	"Call it only when the user asked to get a file in Telegram. Unlike telegram_notify it does not hand the session over, " +
+	"so it can be called several times and work can go on after it."
+
+var sendFileToolDef = map[string]any{
+	"name":        "telegram_send_file",
+	"description": sendFileDesc,
+	"inputSchema": map[string]any{
+		"type": "object",
+		"properties": map[string]any{
+			"path":    map[string]any{"type": "string", "description": "Path of the file, absolute or relative to the working directory."},
+			"caption": map[string]any{"type": "string", "description": "Optional short caption, plain text."},
+		},
+		"required": []string{"path"},
+	},
+}
 
 type rpcMsg struct {
 	JSONRPC string          `json:"jsonrpc"`
@@ -213,7 +303,7 @@ func runMCP() {
 			reply(m.ID, map[string]any{})
 		case "tools/list":
 			if os.Getenv(jobEnv) != "" {
-				reply(m.ID, map[string]any{"tools": []any{permToolDef}})
+				reply(m.ID, map[string]any{"tools": []any{permToolDef, sendFileToolDef}})
 				continue
 			}
 			reply(m.ID, map[string]any{"tools": []any{map[string]any{
@@ -226,12 +316,14 @@ func runMCP() {
 					},
 					"required": []string{"message"},
 				},
-			}}})
+			}, sendFileToolDef}})
 		case "tools/call":
 			var p struct {
 				Name      string `json:"name"`
 				Arguments struct {
 					Message  string          `json:"message"`
+					Path     string          `json:"path"`
+					Caption  string          `json:"caption"`
 					ToolName string          `json:"tool_name"`
 					Input    json.RawMessage `json:"input"`
 				} `json:"arguments"`
@@ -243,6 +335,14 @@ func runMCP() {
 			if p.Name == "permission_prompt" && os.Getenv(jobEnv) != "" {
 				reply(m.ID, map[string]any{
 					"content": []any{map[string]any{"type": "text", "text": callPermission(p.Arguments.ToolName, p.Arguments.Input)}},
+				})
+				continue
+			}
+			if p.Name == "telegram_send_file" {
+				text, isErr := callSendFile(p.Arguments.Path, p.Arguments.Caption)
+				reply(m.ID, map[string]any{
+					"content": []any{map[string]any{"type": "text", "text": text}},
+					"isError": isErr,
 				})
 				continue
 			}
@@ -301,6 +401,30 @@ func callPermission(tool string, input json.RawMessage) string {
 		return deny("bot refused: " + strings.TrimSpace(string(data)))
 	}
 	return strings.TrimSpace(string(data))
+}
+
+func callSendFile(path, caption string) (string, bool) {
+	if strings.TrimSpace(path) == "" {
+		return "path is empty", true
+	}
+	if !filepath.IsAbs(path) {
+		_, dir := currentSession()
+		path = filepath.Join(dir, path)
+	}
+	path = filepath.Clean(path)
+	body, _ := json.Marshal(fileReq{Path: path, Caption: caption, Token: os.Getenv(jobEnv)})
+
+	// uploads of up to 50 MB can take a while on a slow link
+	r, err := socketClient(5*time.Minute).Post("http://bot/file", "application/json", strings.NewReader(string(body)))
+	if err != nil {
+		return "claude-tg-bot is not reachable (is the service running?): " + err.Error(), true
+	}
+	defer r.Body.Close()
+	if r.StatusCode != http.StatusNoContent {
+		data, _ := io.ReadAll(io.LimitReader(r.Body, 64<<10))
+		return "file not sent: " + strings.TrimSpace(string(data)), true
+	}
+	return "Sent " + filepath.Base(path) + " to Telegram.", false
 }
 
 func callNotify(msg string) (string, bool) {
